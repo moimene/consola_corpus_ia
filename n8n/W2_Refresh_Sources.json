@@ -1,0 +1,163 @@
+{
+    "name": "EUDI Sources Refresh (W2)",
+    "nodes": [
+        {
+            "parameters": {
+                "rule": {
+                    "interval": [
+                        {
+                            "field": "hours",
+                            "triggerAtHour": 8
+                        }
+                    ]
+                }
+            },
+            "id": "schedule-trigger",
+            "name": "Daily Schedule",
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1.2,
+            "position": [
+                -1280,
+                800
+            ]
+        },
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "refresh-sources",
+                "options": {}
+            },
+            "id": "webhook-trigger",
+            "name": "Webhook: /refresh-sources",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [
+                -1280,
+                1000
+            ]
+        },
+        {
+            "parameters": {
+                "method": "GET",
+                "url": "=https://giucvnbexcyjymlklzwx.supabase.co/rest/v1/ud_sources",
+                "authentication": "predefinedCredentialType",
+                "nodeCredentialType": "supabaseApi",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "apikey",
+                            "value": "SUBSTITUTE_YOUR_ANON_KEY"
+                        }
+                    ]
+                },
+                "sendQuery": true,
+                "queryParameters": {
+                    "parameters": [
+                        {
+                            "name": "status",
+                            "value": "eq.active"
+                        },
+                        {
+                            "name": "select",
+                            "value": "*"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "fetch-sources",
+            "name": "Fetch Active Sources",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                -1000,
+                900
+            ],
+            "credentials": {
+                "supabaseApi": {
+                    "id": "SUBSTITUTE_YOUR_CREDENTIAL_ID",
+                    "name": "Supabase Service Role"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Logic to determine if source needs update\n// For demo: pass all non-manual sources\nconst sources = $input.all().map(i => i.json);\nreturn sources.filter(s => s.source_type !== 'manual').map(s => ({ json: s }));"
+            },
+            "id": "filter-sources",
+            "name": "Filter Automated Sources",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -760,
+                900
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=https://your-n8n-instance.com/webhook/ingest",
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"ud_id\": \"{{ $json.ud_id }}\",\n  \"url\": \"{{ $json.url }}\",\n  \"title\": \"Auto-Refresh: {{ $json.name }}\",\n  \"category\": \"technical\"\n}",
+                "options": {}
+            },
+            "id": "trigger-ingestion",
+            "name": "Trigger Ingestion (W1)",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                -520,
+                900
+            ],
+            "notes": "Calls W1 for each source"
+        }
+    ],
+    "connections": {
+        "Daily Schedule": {
+            "main": [
+                [
+                    {
+                        "node": "Fetch Active Sources",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Webhook: /refresh-sources": {
+            "main": [
+                [
+                    {
+                        "node": "Fetch Active Sources",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Fetch Active Sources": {
+            "main": [
+                [
+                    {
+                        "node": "Filter Automated Sources",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Filter Automated Sources": {
+            "main": [
+                [
+                    {
+                        "node": "Trigger Ingestion (W1)",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}

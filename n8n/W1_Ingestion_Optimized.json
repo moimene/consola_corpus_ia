@@ -1,0 +1,318 @@
+{
+    "name": "EUDI Document Ingestion (Optimized with Batching)",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "ingest",
+                "responseMode": "responseNode",
+                "options": {}
+            },
+            "id": "webhook-ingest",
+            "name": "Webhook: /ingest",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [
+                -1000,
+                0
+            ],
+            "webhookId": "ingest-endpoint"
+        },
+        {
+            "parameters": {
+                "operation": "pdf",
+                "options": {}
+            },
+            "id": "extract-file",
+            "name": "Extract from File",
+            "type": "n8n-nodes-base.extractFromFile",
+            "typeVersion": 1,
+            "position": [
+                -780,
+                0
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "// UUID generator\nfunction generateUUID() { return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0, v = c == 'x' ? r : (r & 0x3 | 0x8); return v.toString(16); }); }\n\nconst input = $input.first().json;\nconst body = $('Webhook: /ingest').first().json.body;\n\nconst metadata = {\n  title: body.title || 'Untitled',\n  category: body.category || 'technical',\n  version: body.version || '1.0',\n  doc_id: generateUUID(),\n  ud_id: body.ud_id || 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d'\n};\n\nconst text = (input.text || '').replace(/\\u0000/g, '');\n\nreturn [{ json: { metadata, text, doc_id: metadata.doc_id, ud_id: metadata.ud_id } }];"
+            },
+            "id": "extract-metadata",
+            "name": "Extract Metadata",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -560,
+                0
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=https://giucvnbexcyjymlklzwx.supabase.co/rest/v1/documents",
+                "authentication": "predefinedCredentialType",
+                "nodeCredentialType": "supabaseApi",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        },
+                        {
+                            "name": "Prefer",
+                            "value": "return=minimal,resolution=merge-duplicates"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"id\": \"{{ $json.doc_id }}\",\n  \"ud_id\": \"{{ $json.ud_id }}\",\n  \"title\": {{ JSON.stringify($json.metadata.title) }},\n  \"category\": \"{{ $json.metadata.category }}\",\n  \"version\": \"{{ $json.metadata.version }}\",\n  \"content\": {{ JSON.stringify($json.text.substring(0, 500)) }}\n}",
+                "options": {}
+            },
+            "id": "upsert-doc",
+            "name": "Upsert Document",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                -340,
+                180
+            ],
+            "credentials": {
+                "supabaseApi": {
+                    "id": "SUBSTITUTE_YOUR_CREDENTIAL_ID",
+                    "name": "Supabase Service Role"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "/** CHUNK LARGE STRATEGY (3000 chars) **/\nconst CHUNK_SIZE = 3000;\nconst OVERLAP = 600;\nconst input = $input.first().json;\nconst text = input.text;\nconst chunks = [];\nlet start = 0;\nlet idx = 0;\n\nwhile (start < text.length) {\n  const end = Math.min(start + CHUNK_SIZE, text.length);\n  const chunkText = text.substring(start, end).trim();\n  if (chunkText.length > 50) {\n    chunks.push({\n      chunk_id: input.metadata.doc_id + '_L_' + idx,\n      document_id: input.metadata.doc_id,\n      text: chunkText,\n      chunk_index: idx,\n      metadata: { ...input.metadata, granularity: 'large' }\n    });\n    idx++;\n  }\n  start += (CHUNK_SIZE - OVERLAP);\n}\nreturn chunks.map(c => ({ json: c }));"
+            },
+            "id": "chunk-large",
+            "name": "Chunk Large",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -340,
+                -100
+            ]
+        },
+        {
+            "parameters": {
+                "batchSize": 10,
+                "options": {}
+            },
+            "id": "batch-large",
+            "name": "Batch Large",
+            "type": "n8n-nodes-base.splitInBatches",
+            "typeVersion": 3,
+            "position": [
+                -120,
+                -100
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://api.openai.com/v1/embeddings",
+                "authentication": "predefinedCredentialType",
+                "nodeCredentialType": "openAiApi",
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"model\": \"text-embedding-3-large\",\n  \"input\": {{ $json.text }}\n}",
+                "options": {}
+            },
+            "id": "embed-large",
+            "name": "Embed Large",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                100,
+                -100
+            ],
+            "credentials": {
+                "openAiApi": {
+                    "id": "SUBSTITUTE_YOUR_CREDENTIAL_ID",
+                    "name": "OpenAI Account"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=https://giucvnbexcyjymlklzwx.supabase.co/rest/v1/chunks",
+                "authentication": "predefinedCredentialType",
+                "nodeCredentialType": "supabaseApi",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        },
+                        {
+                            "name": "Prefer",
+                            "value": "return=minimal"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"id\": \"{{ $json.chunk_id }}\",\n  \"document_id\": \"{{ $json.document_id }}\",\n  \"text\": {{ JSON.stringify($json.text) }},\n  \"embedding\": {{ JSON.stringify($json.embedding) }},\n  \"metadata\": {{ JSON.stringify($json.metadata) }},\n  \"chunk_index\": {{ $json.chunk_index }}\n}",
+                "options": {}
+            },
+            "id": "upsert-large",
+            "name": "Upsert Large",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                500,
+                -100
+            ],
+            "credentials": {
+                "supabaseApi": {
+                    "id": "SUBSTITUTE_YOUR_CREDENTIAL_ID",
+                    "name": "Supabase Service Role"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Merge Embeddings\nconst chunk = $('Batch Large').first().json;\nconst embedding = $input.first().json.data[0].embedding;\nreturn [{ json: { ...chunk, embedding } }];"
+            },
+            "id": "merge-large",
+            "name": "Merge Large",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                300,
+                -100
+            ]
+        },
+        {
+            "parameters": {
+                "mode": "combine",
+                "combinationMode": "mergeByPosition",
+                "options": {}
+            },
+            "id": "loop-large",
+            "name": "Loop Large",
+            "type": "n8n-nodes-base.merge",
+            "typeVersion": 3,
+            "position": [
+                700,
+                -100
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ { success: true } }}",
+                "options": {}
+            },
+            "id": "respond",
+            "name": "Respond",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1.1,
+            "position": [
+                1000,
+                0
+            ]
+        }
+    ],
+    "connections": {
+        "Webhook: /ingest": {
+            "main": [
+                [
+                    {
+                        "node": "Extract from File",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Extract from File": {
+            "main": [
+                [
+                    {
+                        "node": "Extract Metadata",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Extract Metadata": {
+            "main": [
+                [
+                    {
+                        "node": "Chunk Large",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Upsert Document",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Chunk Large": {
+            "main": [
+                [
+                    {
+                        "node": "Batch Large",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Batch Large": {
+            "main": [
+                [
+                    {
+                        "node": "Embed Large",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Embed Large": {
+            "main": [
+                [
+                    {
+                        "node": "Merge Large",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Merge Large": {
+            "main": [
+                [
+                    {
+                        "node": "Upsert Large",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Upsert Large": {
+            "main": [
+                [
+                    {
+                        "node": "Batch Large",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}

@@ -1,0 +1,290 @@
+{
+    "name": "EUDI Document Ingestion Pipeline (Unified)",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "ingest",
+                "responseMode": "responseNode",
+                "options": {}
+            },
+            "id": "webhook-ingest",
+            "name": "Webhook: /ingest",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 2,
+            "position": [
+                -2384,
+                1104
+            ],
+            "webhookId": "ingest-endpoint"
+        },
+        {
+            "parameters": {
+                "operation": "pdf",
+                "options": {}
+            },
+            "id": "extract-file",
+            "name": "Extract from File",
+            "type": "n8n-nodes-base.extractFromFile",
+            "typeVersion": 1,
+            "position": [
+                -2128,
+                1104
+            ],
+            "notes": "Outputs binary data as text"
+        },
+        {
+            "parameters": {
+                "jsCode": "// UUID generator compatible with n8n Cloud\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {\n    const r = Math.random() * 16 | 0;\n    const v = c === 'x' ? r : (r & 0x3 | 0x8);\n    return v.toString(16);\n  });\n}\n\n// Extract inputs\nconst input = $input.first().json;\n// Get body from Webhook node\nconst body = $('Webhook: /ingest').first().json.body;\n\n// 1. EXTRACT METADATA\nconst metadata = {\n  title: body.title || 'Untitled Document',\n  category: body.category || 'technical',\n  version: body.version || '1.0',\n  publication_date: body.publication_date || new Date().toISOString(),\n  author: body.author || null,\n  language: body.language || 'en',\n  url: body.url || null,\n  deprecated: body.deprecated || false\n};\n\n// 2. EXTRACT UD_ID (Governance Link)\n// Default to the provided ID or null if not present\nconst ud_id = body.ud_id || 'a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d'; // Default to EUDI Wallet UD\n\n// Validate required fields\nconst requiredFields = ['title', 'category'];\nconst missingFields = requiredFields.filter(f => !metadata[f]);\nif (missingFields.length > 0) {\n  throw new Error(`Missing required fields: ${missingFields.join(', ')}`);\n}\n\n// Generate Document ID once for all uses\nconst doc_id = generateUUID();\n\nreturn [{\n  json: {\n    metadata,\n    ud_id,\n    text: input.text || input.content || '',\n    doc_id\n  }\n}];"
+            },
+            "id": "extract-metadata",
+            "name": "Validate & Extract Metadata",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -1888,
+                1104
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=https://giucvnbexcyjymlklzwx.supabase.co/rest/v1/documents",
+                "authentication": "predefinedCredentialType",
+                "nodeCredentialType": "supabaseApi",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        },
+                        {
+                            "name": "Prefer",
+                            "value": "return=representation,resolution=merge-duplicates"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"id\": \"{{ $json.doc_id }}\",\n  \"ud_id\": \"{{ $json.ud_id }}\",\n  \"title\": {{ JSON.stringify($json.metadata.title) }},\n  \"category\": \"{{ $json.metadata.category }}\",\n  \"version\": \"{{ $json.metadata.version }}\",\n  \"status\": \"active\",\n  \"content\": {{ JSON.stringify($json.text).substring(0, 100) }} \n}",
+                "options": {}
+            },
+            "id": "upsert-document",
+            "name": "Upsert Document",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                -1632,
+                1224
+            ],
+            "credentials": {
+                "supabaseApi": {
+                    "id": "SUBSTITUTE_YOUR_CREDENTIAL_ID",
+                    "name": "Supabase Service Role"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "/**\n * Chunk Text with Overlap\n * Objetivo: ~1.1k chars, overlap ~15%\n */\n\nfunction generateUUID() {\n  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function (c) {\n    const r = (Math.random() * 16) | 0;\n    const v = c === 'x' ? r : (r & 0x3) | 0x8;\n    return v.toString(16);\n  });\n}\n\nconst CHUNK_SIZE = 1100;\nconst CHUNK_OVERLAP = 165;\nconst MAX_CHUNKS_TOTAL = 2000;\n\nconst input = $input.first()?.json ?? {};\nconst text = input.text;\nconst metadata = input.metadata ?? {};\nconst doc_id = input.doc_id;\n\nif (!doc_id) throw new Error('Missing doc_id');\nif (!text || typeof text !== 'string') return [];\n\nconst chunks = [];\n// Simple paragraph split for protection against massive seamless blocks\nconst sections = text.split(/(?=\\n\\n)/gm);\n\nlet chunkIndex = 0;\n\nfor (const section of sections) {\n  if (!section.trim()) continue;\n  \n  let start = 0;\n  while (start < section.length) {\n    const end = Math.min(start + CHUNK_SIZE, section.length);\n    const chunkText = section.substring(start, end).trim();\n    \n    if (chunkText.length > 20) { // Skip tiny fragments\n       chunks.push({\n         chunk_id: generateUUID(),\n         document_id: doc_id,\n         text: chunkText,\n         chunk_index: chunkIndex++,\n         metadata\n       });\n    }\n    \n    if (end >= section.length) break;\n    start = Math.max(end - CHUNK_OVERLAP, start + 1);\n  }\n  if (chunks.length >= MAX_CHUNKS_TOTAL) break;\n}\n\nreturn chunks.map(chunk => ({ json: chunk }));"
+            },
+            "id": "chunk-text",
+            "name": "Chunk Text",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -1632,
+                1008
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "https://api.openai.com/v1/embeddings",
+                "authentication": "predefinedCredentialType",
+                "nodeCredentialType": "openAiApi",
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"model\": \"text-embedding-3-large\",\n  \"input\": {{ JSON.stringify($json.text) }}\n}",
+                "options": {}
+            },
+            "id": "generate-embeddings",
+            "name": "Generate Embeddings",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                -1376,
+                1008
+            ],
+            "credentials": {
+                "openAiApi": {
+                    "id": "SUBSTITUTE_YOUR_CREDENTIAL_ID",
+                    "name": "OpenAI Account"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Merge Vector with Chunk Data\nconst items = $input.all();\nconst prevItems = $('Chunk Text').all();\nconst results = [];\n\nfor (let i = 0; i < items.length; i++) {\n  const embeddingResponse = items[i].json;\n  const originalChunk = prevItems[i]?.json || {};\n  const embedding = embeddingResponse.data?.[0]?.embedding;\n  \n  if (embedding) {\n    results.push({\n      json: {\n        ...originalChunk,\n        embedding\n      }\n    });\n  }\n}\nreturn results;"
+            },
+            "id": "merge-data",
+            "name": "Merge Data",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                -1120,
+                1008
+            ]
+        },
+        {
+            "parameters": {
+                "method": "POST",
+                "url": "=https://giucvnbexcyjymlklzwx.supabase.co/rest/v1/chunks",
+                "authentication": "predefinedCredentialType",
+                "nodeCredentialType": "supabaseApi",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "Content-Type",
+                            "value": "application/json"
+                        },
+                        {
+                            "name": "Prefer",
+                            "value": "resolution=merge-duplicates"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "specifyBody": "json",
+                "jsonBody": "={\n  \"id\": \"{{ $json.chunk_id }}\",\n  \"document_id\": \"{{ $json.document_id }}\",\n  \"chunk_index\": {{ $json.chunk_index }},\n  \"text\": {{ JSON.stringify($json.text) }},\n  \"embedding\": {{ JSON.stringify($json.embedding) }},\n  \"metadata\": {{ JSON.stringify($json.metadata) }}\n}",
+                "options": {
+                    "batching": {
+                        "batch": {
+                            "batchSize": 10
+                        }
+                    }
+                }
+            },
+            "id": "upsert-chunks",
+            "name": "Upsert Chunks",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 4.2,
+            "position": [
+                -880,
+                1008
+            ],
+            "credentials": {
+                "supabaseApi": {
+                    "id": "SUBSTITUTE_YOUR_CREDENTIAL_ID",
+                    "name": "Supabase Service Role"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ {\n  \"success\": true,\n  \"doc_id\": $items(\"Validate & Extract Metadata\")[0].json.doc_id,\n  \"chunks_ingested\": $input.all().length\n} }}",
+                "options": {}
+            },
+            "id": "respond-webhook",
+            "name": "Respond to Webhook",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1.1,
+            "position": [
+                -624,
+                1008
+            ]
+        }
+    ],
+    "connections": {
+        "Webhook: /ingest": {
+            "main": [
+                [
+                    {
+                        "node": "Extract from File",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Extract from File": {
+            "main": [
+                [
+                    {
+                        "node": "Validate & Extract Metadata",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Validate & Extract Metadata": {
+            "main": [
+                [
+                    {
+                        "node": "Chunk Text",
+                        "type": "main",
+                        "index": 0
+                    },
+                    {
+                        "node": "Upsert Document",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Chunk Text": {
+            "main": [
+                [
+                    {
+                        "node": "Generate Embeddings",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Generate Embeddings": {
+            "main": [
+                [
+                    {
+                        "node": "Merge Data",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Merge Data": {
+            "main": [
+                [
+                    {
+                        "node": "Upsert Chunks",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Upsert Chunks": {
+            "main": [
+                [
+                    {
+                        "node": "Respond to Webhook",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Upsert Document": {
+            "main": [
+                []
+            ]
+        }
+    }
+}
